@@ -55,6 +55,10 @@ for built in release diag; do
     [ -n "$exe" ] || { [ -f "$HERE/../target/x86_64-pc-windows-msvc/$built/victory.exe" ] && exe="$HERE/../target/x86_64-pc-windows-msvc/$built/victory.exe"; }
 done
 [ -n "$exe" ] && [ -f "$exe" ] || fail "the program is not built yet (${exe:-no victory.exe in target})"
+# (Without it the shaders step finds nothing, and the launcher could only say "not prepared".)
+if [ "$mode" = shaders ] && [ -z "$(find "$gamedir" -maxdepth 1 -iname shaders.rpf -print -quit)" ]; then
+    fail "no shaders.rpf in the game's folder: $gamedir (choose the folder that holds the game's .exe and its .rpf files)"
+fi
 export VICTORY_EXE="$exe" VICTORY_GAME_DIR="Z:${gamedir//\//\\}"
 
 # Settings, unless already said.

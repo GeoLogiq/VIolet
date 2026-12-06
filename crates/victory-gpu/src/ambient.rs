@@ -168,7 +168,15 @@ pub(crate) fn role(container: &[u8]) -> Option<Role> {
 /// and reads the scene's depth, and where the other writes the light of
 /// visible surfaces: root parameter and place in its table, in dwords.
 pub(crate) const LIGHT: (u8, u32) = (1, 176);
-pub(crate) const DEPTH: (u8, u32) = (0, 464);
+/// The scene's depth: (0, 688), a view of format 21 (`R32_FLOAT_X8X24_TYPELESS`,
+/// the depth plane). (0, 464) of the same table, read as the depth until
+/// 2026-12-05, is the stencil plane of the same texture (format 22,
+/// `X32_TYPELESS_G8X24_UINT`; ReVIctory found it, run x4n 1205-200858 logged
+/// both): the stand-in placed every point by stencil bits.
+pub(crate) const DEPTH: (u8, u32) = (0, 688);
+/// The view formats the resolve's depth may have: the depth plane of a
+/// depth-stencil texture, or a plain 32-bit float.
+pub(crate) const DEPTH_FORMATS: [u32; 2] = [21, 41];
 pub(crate) const RADIANCE: (u8, u32) = (1, 16);
 /// Where the light the air scatters is.
 pub(crate) const AIR: (u8, u32) = (1, 32);
@@ -273,7 +281,13 @@ pub(crate) fn on() -> bool {
 
 /// The title's leftover light is kept between these multiples of the
 /// estimate: with rays, the band's; without, at least the estimate and at
-/// most `VICTORY_AMBIENT_MOST` (default 4.0) times it.
+/// most `VICTORY_AMBIENT_MOST` (default 8) times it. At 2.2 (the default
+/// until 2026-12-05) shade by day was nearly black where the shade filled
+/// the screen (the estimate is what the screen shows): a porch wall 6 of 255
+/// beside sunlit ground at 206; the darkest quarter of a frame 9.3 at 2.2,
+/// 11.8 at 4, 15.8 at 8 and 18.5 with ray tracing (VIctory-xmem issue 141,
+/// two players' measurements). The title's exposure then rose for the black
+/// shade and the sun, the sky and every reflection glared.
 fn bounds() -> (f32, f32) {
     static MOST: OnceLock<f32> = OnceLock::new();
     match rt_band() {
@@ -284,7 +298,7 @@ fn bounds() -> (f32, f32) {
                     .ok()
                     .and_then(|v| v.trim().parse::<f32>().ok())
                     .filter(|v| v.is_finite() && *v >= 1.0)
-                    .unwrap_or(2.2)
+                    .unwrap_or(8.0)
             });
             (1.0, most)
         }
@@ -370,11 +384,21 @@ pub(crate) fn specular() -> Option<(f32, f32)> {
 
 /// How the slow mean of the light around follows the frames
 /// (`VICTORY_AMBIENT_SETTLE=<time constant in ms>[,<jump factor>[,<fresh
-/// seconds>]]`; unset: 250,3; 0: 0.04 of the way a frame, as before, which is 25
+/// seconds>]]`; unset: 250,0; 0: 0.04 of the way a frame, as before, which is 25
 /// frames: 0.8 s at the console's 30 frames a second, 2-4 s at 7-13). Set,
 /// it is the same share of the way a second whatever the frame rate, and a
-/// change by more than the jump factor (default 3; 0: none) is taken at
-/// once. Fresh seconds (default 0: none): for that long after such a jump
+/// change by more than the jump factor (default 0: none) is taken at
+/// once, and the memory's directions not in view are forgotten.
+/// No jumps by default since 2026-12-05: indoors, turning from a window to a
+/// wall changed the light in view more than three times, and each jump made
+/// the memory forget the window: the room was lit by the dark wall alone,
+/// fell to black and the title's exposure climbed to its top, so the window
+/// blinded when it came back. Light probe of the same walk in one room, 3
+/// against 0: 12 jumps in 90 s against none, exposure above +1 a fifth of the
+/// time against never, near-black frames 26 % against none, the stand-in's
+/// median light 0.063 against 0.169 (runs 1205-202113 and the one after the
+/// ONCE try). Directions in view follow in a quarter second either way; one
+/// out of view fades over the memory's seconds. Fresh seconds (default 0: none): for that long after such a jump
 /// the light the title's own resolve left is bounded by the estimate, not
 /// four times it, rising back to four times by the end.
 #[derive(Clone, Copy)]
@@ -387,9 +411,9 @@ struct Settle {
 fn settle() -> Option<Settle> {
     static SET: OnceLock<Option<Settle>> = OnceLock::new();
     *SET.get_or_init(|| {
-        // Default on (250 ms, jump factor 3: reports/LIGHT-POPIN.md); `0`
+        // Default on (250 ms; no jump, see above; reports/LIGHT-POPIN.md); `0`
         // gives the old 0.04 of the way a frame.
-        let set = std::env::var("VICTORY_AMBIENT_SETTLE").unwrap_or_else(|_| "250,3".to_owned());
+        let set = std::env::var("VICTORY_AMBIENT_SETTLE").unwrap_or_else(|_| "250,0".to_owned());
         let mut parts = set.split(',').map(|p| p.trim().parse::<f32>().ok());
         let ms = parts
             .next()
@@ -399,7 +423,7 @@ fn settle() -> Option<Settle> {
             .next()
             .flatten()
             .filter(|v| v.is_finite() && *v >= 0.0)
-            .unwrap_or(3.0);
+            .unwrap_or(0.0);
         let fresh = parts
             .next()
             .flatten()

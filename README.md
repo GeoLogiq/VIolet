@@ -135,6 +135,30 @@ moment. The goal is a steady 30 real frames a second without ray tracing, then w
 ### What is new
 
 <details open>
+<summary><b>2026-12-05.5: indoor light, the sun, a see-through panel, no frame cap</b></summary>
+
+All with ray tracing off (the standard); with it on, the game lights itself and none of these change it.
+
+- **Rooms no longer go dark, and windows no longer blind:** turning from a window to a wall made the light
+  estimate forget the window's light (it took the change for a new place), so the room fell to black, the game
+  raised its exposure to the top, and the window glared white when it came back. Measured with the light probe
+  on the same walk in one room: near-black frames 26 % before, none after; the room's light 2.7 times higher on
+  average (`VICTORY_AMBIENT_SETTLE=250,3` for the old behaviour).
+- **The light estimate reads the scene's depth:** it read the depth texture's stencil plane instead (found by
+  ReVIctory), so it placed every surface wrong.
+- **The sun, sky and reflections glare less:** shade by day was nearly black (the game's own sky light in the
+  shade was held to 2.2 times the estimate; now 8). The game's exposure no longer rises for black shade, so
+  sunlit places, reflections and the sky calm down (VIctory-xmem issue 141 measured it; `VICTORY_AMBIENT_MOST`).
+- **The stats panel is see-through:** the game's interface shows behind it; the text keeps a solid outline.
+- **"No limit" in the frame cap,** beside 30 and 60 fps.
+- **A missing `shaders.rpf` is said plainly** when shaders are prepared, instead of only "not prepared".
+
+Not fixed yet: a blue-white glow on some indoor surfaces (beds, door frames), black mirrors, and frame drops
+while driving into new areas.
+
+</details>
+
+<details>
 <summary><b>2026-12-05: the long-session crash, less memory, no indoor specks</b></summary>
 
 - **The crash after 10 to 90 minutes** (`unhandled exception ... +0x2215c35`, also `+0xad533c` and

@@ -444,7 +444,7 @@ FSR_QUALITY = [
 # Name, frame interval the title is paced at (ms): whole vblanks of 60 Hz, as
 # on the console. (16 ms ticks put 30 fps video on a 2-2-2-3 tick cadence:
 # Bink's logo video juddered, 2026-11-26.)
-FRAME_CAPS = [("30 fps", "33.333"), ("60 fps", "16.667")]
+FRAME_CAPS = [("30 fps", "33.333"), ("60 fps", "16.667"), ("No limit", "0")]
 
 
 # Name, VICTORY_KEY_GUIDE: the box on the screen that names the keys.
@@ -2370,6 +2370,8 @@ def selftest() -> int:
         kept_music = apply_preset(Settings(music=True, music_volume=10, music_start=5), name)
         assert kept_music.music and kept_music.music_volume == 10 and kept_music.music_start == 5
     assert clock(20) == "0:20" and clock(125) == "2:05"
+    # No frame limit: no wait of ours, and the title told "no limit" (0).
+    assert launch_env(Settings(frame_cap="No limit"))["VICTORY_FRAME_INTERVAL_MS"] == "0"
     print("selftest ok")
     return 0
 

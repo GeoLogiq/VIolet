@@ -1,6 +1,7 @@
 //! The run's numbers on the picture (`VICTORY_PANEL=1`; off by
 //! default; F3 shows and hides it while our window has the focus): white
-//! text on a black box, or (`VICTORY_PANEL_STYLE=compact`) outlined text
+//! text on a dark box the picture shows through (drawn with blending,
+//! [`BOX_OPACITY`]; the text keeps a solid outline), or (`VICTORY_PANEL_STYLE=compact`) outlined text
 //! without a background, in the upper left corner of what is shown, so that a
 //! screenshot carries them, with what it costs itself on the submitting
 //! thread. Made again twice a second from the counters of
@@ -38,6 +39,126 @@ const COMPACT_ROWS: u32 = 2;
 /// The texts are put into one of these in turn: the card reads the others,
 /// at most half a second old.
 const UPLOADS: usize = 4;
+
+/// How much of the picture behind the full box hides (of 255): the title's
+/// interface shows through the rest. The text and a dot around it are solid.
+const BOX_OPACITY: u8 = 140;
+
+/// The full box drawn with blending: the picture's dots as R8G8B8A8 words in
+/// the card's buffer, each with its opacity, read by a pixel shader.
+const BLEND_SOURCE: &str = r#"
+#define RS "RootConstants(num32BitConstants=1, b0), DescriptorTable(SRV(t0))"
+cbuffer C : register(b0) { uint pitch_words; };
+ByteAddressBuffer picture : register(t0);
+[RootSignature(RS)]
+float4 vs(uint id : SV_VertexID) : SV_Position {
+    float2 uv = float2((id << 1) & 2, id & 2);
+    return float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+}
+[RootSignature(RS)]
+float4 ps(float4 at : SV_Position) : SV_Target {
+    uint2 q = uint2(at.xy);
+    uint v = picture.Load((q.y * pitch_words + q.x) * 4);
+    return float4(v & 255, (v >> 8) & 255, (v >> 16) & 255, v >> 24) / 255.0;
+}
+"#;
+
+/// The blending pass's root signature and shaders, made once.
+struct BlendCode {
+    root: ID3D12RootSignature,
+    vs: Vec<u8>,
+    ps: Vec<u8>,
+}
+// SAFETY: D3D12 objects are free-threaded; the code is only read.
+unsafe impl Send for BlendCode {}
+// SAFETY: as above.
+unsafe impl Sync for BlendCode {}
+
+fn blend_code(host: &Host) -> Option<&'static BlendCode> {
+    static CODE: OnceLock<Option<BlendCode>> = OnceLock::new();
+    CODE.get_or_init(|| {
+        use windows::core::s;
+        let made = || -> windows::core::Result<BlendCode> {
+            let vs = super::compile(BLEND_SOURCE, s!("vs"), s!("vs_5_1"))?;
+            let ps = super::compile(BLEND_SOURCE, s!("ps"), s!("ps_5_1"))?;
+            // SAFETY: the root signature is inside the shader.
+            let root = unsafe { host.device.CreateRootSignature(0, &vs)? };
+            Ok(BlendCode { root, vs, ps })
+        };
+        made().inspect_err(|e| tracing::warn!(error = %e, "the panel is copied, not blended")).ok()
+    })
+    .as_ref()
+}
+
+/// The blending pass for the format `format` of what it is drawn on.
+fn blend_pipeline(host: &Host, code: &BlendCode, format: DXGI_FORMAT) -> Option<ID3D12PipelineState> {
+    let bytecode = |b: &[u8]| D3D12_SHADER_BYTECODE { pShaderBytecode: b.as_ptr().cast(), BytecodeLength: b.len() };
+    let mut desc = D3D12_GRAPHICS_PIPELINE_STATE_DESC {
+        // SAFETY: a borrowed pointer, valid through the call.
+        pRootSignature: unsafe { std::mem::transmute_copy(&code.root) },
+        VS: bytecode(&code.vs),
+        PS: bytecode(&code.ps),
+        SampleMask: u32::MAX,
+        RasterizerState: D3D12_RASTERIZER_DESC {
+            FillMode: D3D12_FILL_MODE_SOLID,
+            CullMode: D3D12_CULL_MODE_NONE,
+            ..Default::default()
+        },
+        PrimitiveTopologyType: D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
+        NumRenderTargets: 1,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        ..Default::default()
+    };
+    desc.RTVFormats[0] = format;
+    desc.BlendState.RenderTarget[0] = D3D12_RENDER_TARGET_BLEND_DESC {
+        BlendEnable: true.into(),
+        SrcBlend: D3D12_BLEND_SRC_ALPHA,
+        DestBlend: D3D12_BLEND_INV_SRC_ALPHA,
+        BlendOp: D3D12_BLEND_OP_ADD,
+        SrcBlendAlpha: D3D12_BLEND_ZERO,
+        DestBlendAlpha: D3D12_BLEND_ONE,
+        BlendOpAlpha: D3D12_BLEND_OP_ADD,
+        RenderTargetWriteMask: D3D12_COLOR_WRITE_ENABLE_ALL.0 as u8,
+        ..Default::default()
+    };
+    // SAFETY: a complete description.
+    unsafe { host.device.CreateGraphicsPipelineState(&desc) }
+        .inspect_err(|e| tracing::warn!(error = %e, ?format, "the panel is copied, not blended"))
+        .ok()
+}
+
+/// The full box's dots as R8G8B8A8 words with their opacity: the text and
+/// the dots next to it solid, the rest of the box [`BOX_OPACITY`].
+fn painted_blend(rows: &[Row], scale: u32, pitch: usize) -> Vec<u8> {
+    let (width, height) = dots();
+    let picture = drawn(rows);
+    let Some(colours) = colours(DXGI_FORMAT_R8G8B8A8_UNORM) else {
+        return vec![0; pitch * (height * scale) as usize];
+    };
+    let ink = |x: i64, y: i64| {
+        x >= 0 && y >= 0 && x < i64::from(width) && y < i64::from(height) && picture[(y as u32 * width + x as u32) as usize] != BOX
+    };
+    let mut out = vec![0u8; pitch * (height * scale) as usize];
+    for y in 0..height {
+        let top = pitch * (y * scale) as usize;
+        for x in 0..width {
+            let dot = picture[(y * width + x) as usize];
+            let (xi, yi) = (i64::from(x), i64::from(y));
+            let solid = dot != BOX || (-1..=1).any(|dy| (-1..=1).any(|dx| ink(xi + dx, yi + dy)));
+            let mut colour = [0u8; 4];
+            colour.copy_from_slice(&colours[usize::from(dot)][..4]);
+            colour[3] = if solid { 255 } else { BOX_OPACITY };
+            for i in 0..scale {
+                let at = top + (x * scale + i) as usize * 4;
+                out[at..at + 4].copy_from_slice(&colour);
+            }
+        }
+        for i in 1..scale as usize {
+            out.copy_within(top..top + pitch, top + i * pitch);
+        }
+    }
+    out
+}
 
 fn asked() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
@@ -500,6 +621,9 @@ struct Buffers {
     /// `card` has already been copied into once and now sits in `COPY_SOURCE`.
     uploaded: bool,
     rectangles: Vec<D3D12_BOX>,
+    /// The full box blended: a view of `card` and the pass for the format
+    /// drawn on (none: copied as it is).
+    blend: Option<(ID3D12DescriptorHeap, ID3D12PipelineState)>,
 }
 
 // SAFETY: free-threaded resources, and memory only written under the presenter's lock.
@@ -508,11 +632,47 @@ unsafe impl Send for Buffers {}
 impl Buffers {
     fn new(host: &Host, format: DXGI_FORMAT, scale: u32) -> Option<Buffers> {
         let (width, height) = panel_size(scale, compact());
-        let pitch = (width * colours(format)?[0].len() as u32).next_multiple_of(256);
+        let blend_code = if compact() { None } else { blend_code(host) };
+        let pso = blend_code.and_then(|code| blend_pipeline(host, code, format));
+        // (Blended, the words are R8G8B8A8 whatever the format drawn on.)
+        let bytes_per = if pso.is_some() { 4 } else { colours(format)?[0].len() as u32 };
+        let pitch = (width * bytes_per).next_multiple_of(256);
         let bytes = u64::from(pitch) * u64::from(height);
         let uploads = (0..UPLOADS).map(|_| host.upload_buffer(bytes)).collect::<Option<Vec<_>>>()?;
         let card = card_buffer(host, bytes)?;
-        Some(Buffers { format, scale, pitch, uploads, card, turn: 0, fresh: false, uploaded: false, rectangles: Vec::new() })
+        let blend = pso.and_then(|pso| {
+            // SAFETY: plain object creation; a view of a live buffer.
+            unsafe {
+                let heap: ID3D12DescriptorHeap = host
+                    .device
+                    .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                        Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                        NumDescriptors: 1,
+                        Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+                        NodeMask: 0,
+                    })
+                    .ok()?;
+                host.device.CreateShaderResourceView(
+                    Some(&card),
+                    Some(&D3D12_SHADER_RESOURCE_VIEW_DESC {
+                        Format: DXGI_FORMAT_R32_TYPELESS,
+                        ViewDimension: D3D12_SRV_DIMENSION_BUFFER,
+                        Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                        Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                            Buffer: D3D12_BUFFER_SRV {
+                                FirstElement: 0,
+                                NumElements: (bytes / 4) as u32,
+                                StructureByteStride: 0,
+                                Flags: D3D12_BUFFER_SRV_FLAG_RAW,
+                            },
+                        },
+                    }),
+                    heap.GetCPUDescriptorHandleForHeapStart(),
+                );
+                Some((heap, pso))
+            }
+        });
+        Some(Buffers { format, scale, pitch, uploads, card, turn: 0, fresh: false, uploaded: false, rectangles: Vec::new(), blend })
     }
 
     fn write(&mut self, lines: &[Row], compact_lines: &[String; 2]) {
@@ -521,6 +681,8 @@ impl Buffers {
             let (picture, rectangles) = painted_compact(compact_lines, self.scale, &colours, self.pitch as usize);
             self.rectangles = rectangles;
             picture
+        } else if self.blend.is_some() {
+            painted_blend(lines, self.scale, self.pitch as usize)
         } else {
             painted(lines, self.scale, &colours, self.pitch as usize)
         };
@@ -703,6 +865,52 @@ impl Panel {
                         list.CopyTextureRegion(&to, clipped.left, clipped.top, 0, &from, Some(&clipped));
                     }
                 }
+            } else if let Some((heap, pso)) = &buffers.blend
+                && (back.GetDesc().Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) == D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET
+            {
+                // Drawn with blending over what is there: the back buffer
+                // (or the interface plane) as a render target meanwhile.
+                let shader = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+                list.ResourceBarrier(&[
+                    transition(back, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_RENDER_TARGET),
+                    transition(&buffers.card, D3D12_RESOURCE_STATE_COPY_SOURCE, shader),
+                ]);
+                let rtv = host.rtv(
+                    Some(back),
+                    Some(&D3D12_RENDER_TARGET_VIEW_DESC {
+                        Format: format,
+                        ViewDimension: D3D12_RTV_DIMENSION_TEXTURE2D,
+                        ..Default::default()
+                    }),
+                );
+                let code = blend_code(host).expect("made with the pass");
+                list.OMSetRenderTargets(1, Some(&rtv), false, None);
+                list.SetDescriptorHeaps(&[Some(heap.clone())]);
+                list.SetGraphicsRootSignature(&code.root);
+                list.SetPipelineState(pso);
+                list.SetGraphicsRoot32BitConstant(0, buffers.pitch / 4, 0);
+                list.SetGraphicsRootDescriptorTable(1, heap.GetGPUDescriptorHandleForHeapStart());
+                list.IASetPrimitiveTopology(windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                let (right, bottom) = (w.min(width), h.min(height));
+                list.RSSetViewports(&[D3D12_VIEWPORT {
+                    TopLeftX: 0.0,
+                    TopLeftY: 0.0,
+                    Width: w as f32,
+                    Height: h as f32,
+                    MinDepth: 0.0,
+                    MaxDepth: 1.0,
+                }]);
+                list.RSSetScissorRects(&[windows::Win32::Foundation::RECT {
+                    left: 0,
+                    top: 0,
+                    right: right as i32,
+                    bottom: bottom as i32,
+                }]);
+                list.DrawInstanced(3, 1, 0, 0);
+                list.ResourceBarrier(&[
+                    transition(back, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_DEST),
+                    transition(&buffers.card, shader, D3D12_RESOURCE_STATE_COPY_SOURCE),
+                ]);
             } else {
                 copy_box(list, &buffers.card, format, (w, h), buffers.pitch, back, (0, 0), (width, height));
             }
