@@ -1693,4 +1693,56 @@ mod tests {
         assert_eq!(*lock(&EVENTS), ["canceled", "terminated"]);
         XTaskQueueCloseHandle(q);
     }
+
+    #[test]
+    fn blocking_monitor_does_not_delay_other_queue() {
+        static ENTERED: AtomicBool = AtomicBool::new(false);
+        static RELEASE: AtomicBool = AtomicBool::new(false);
+        static RAN: AtomicBool = AtomicBool::new(false);
+        extern "system" fn monitor(_: *mut c_void, _: *const Queue, _: u32) {
+            ENTERED.store(true, Ordering::SeqCst);
+            while !RELEASE.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        extern "system" fn noop(_: *mut c_void, _: bool) {}
+        extern "system" fn ran(_: *mut c_void, _: bool) {
+            RAN.store(true, Ordering::SeqCst);
+        }
+        let mut a = std::ptr::null();
+        let mut b = std::ptr::null();
+        assert_eq!(XTaskQueueCreate(0, 0, &mut a), S_OK);
+        assert_eq!(XTaskQueueCreate(3, 3, &mut b), S_OK);
+        let mut token = 0;
+        assert_eq!(
+            XTaskQueueRegisterMonitor(a, std::ptr::null_mut(), Some(monitor), &mut token),
+            S_OK
+        );
+        assert_eq!(
+            XTaskQueueSubmitDelayedCallback(a, WORK, 20, std::ptr::null_mut(), Some(noop)),
+            S_OK
+        );
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !ENTERED.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let entered = ENTERED.load(Ordering::SeqCst);
+        assert_eq!(
+            XTaskQueueSubmitDelayedCallback(b, WORK, 20, std::ptr::null_mut(), Some(ran)),
+            S_OK
+        );
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !RAN.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let ran_before_release = RAN.load(Ordering::SeqCst);
+        RELEASE.store(true, Ordering::SeqCst);
+        XTaskQueueCloseHandle(a);
+        XTaskQueueCloseHandle(b);
+        assert!(entered, "the monitor was never invoked");
+        assert!(
+            ran_before_release,
+            "one monitor blocked another queue's timer"
+        );
+    }
 }

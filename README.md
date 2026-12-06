@@ -64,6 +64,7 @@ forks with their authors' names ([Credits](#credits-and-license)).
 - **Linux**: Arch or CachyOS, Fedora, Debian or Ubuntu (Bazzite inside a Fedora distrobox). Not Windows.
 - An **AMD Radeon** card (RDNA 3 or 4 recommended) with **resizable BAR** on: in the BIOS, "Above 4G Decoding"
   and "Re-Size BAR" (or "Smart Access Memory").
+- A CPU supporting **x86-64-v3** (including AVX2, FMA and BMI2): the program is built for it.
 - **16 GB of RAM** at least (32 GB recommended): the game needs about 12 GB of it free when it starts.
 - **Steam** with **Proton Experimental** installed: in Steam, Library, search "Proton Experimental", Install.
 - Your own copy of the game, **version 1.0.2.1**: the fixes are made for that build, and another one stops at the start.
@@ -435,7 +436,8 @@ launcher does the same from Tools, **Get the DLLs**. Nothing is installed anywhe
 
 Choose the title's folder (anywhere outside this repository), choose a preset, and press **Play**. Before
 the first start, or after an update, run **Shaders and pipelines** in Tools: every shader is translated and
-the pipelines are built (several minutes and about 6 GB of cache). Saves, caches, logs and the launcher's
+the pipelines are built (several minutes and about 6 GB of cache). The driver's shader cache is allowed up to
+10 GB by default (`MESA_SHADER_CACHE_MAX_SIZE=` for another size). Saves, caches, logs and the launcher's
 settings are in `~/.local/share/valhalla-xmem/` (`VALHALLA_HOME=` for another place), never in the source
 folder.
 
