@@ -1,4 +1,4 @@
-# The two Proton patches
+# Proton patches
 
 The tested PC runs a **copy** of Proton Experimental (`experimental-11.0-20261112`) with two files
 changed. Steam's own Proton is never touched. Both patches are made for Valve's Wine at the tag
@@ -19,6 +19,27 @@ The second has two parts:
 - **A write watch for mapped views** (a Wine extension, used only with `VICTORY_VIEW_WATCH=1`). It was
   much slower in the title and is **off by default**. It also makes `GetWriteWatch` answer ranges with
   holes, which Windows and unpatched Wine refuse; the runtime does not need that.
+
+## Optional GE QPC timer
+
+`./linux/setup-proton-qpc.sh` makes a separate `linux/proton-patched-qpc` from the normal patched copy.
+It downloads [Haeris31's Proton-GE QPC patch](https://github.com/GloriousEggroll/proton-ge-custom/pull/759)
+at a pinned revision, checks its SHA-256, and rebuilds the matching Wine tag's 64-bit **PE `ntdll.dll`**.
+It checks the rebuilt DLL's exports and syscall stubs against the original and tests it in a fresh prefix.
+The existing wineserver and Unix `ntdll.so` remain in the copy; the normal Proton and Steam's are unchanged.
+
+Start with `PROTON_QPC=1 ./linux/valhalla.sh`. It uses a separate prefix for each build of the QPC copy,
+while the project's saves and caches remain in their normal location. `PROTON=` overrides `PROTON_QPC=1`.
+To compare the same copy without the fast path, set `WINE_DISABLE_QPC_TSC=1` too. `--check` reports
+whether the copy matches the current normal patched Proton; after updating that Proton, run setup again.
+Close the game before rebuilding the copy. Building also needs `x86_64-w64-mingw32-gcc` and `curl`.
+
+The fast path uses the CPU's timestamp counter only when the kernel trusts it; otherwise it falls back to
+Wine's counter. Earlier versions caused [clock errors on some systems](https://github.com/GloriousEggroll/proton-ge-custom/pull/799).
+The calibrated counter can drift slightly between processes. Even with the safeguards, long-session timing
+and in-game performance here are unverified. Do not force the fast path with `WINE_ENABLE_QPC_TSC`; turn
+it off if timing, animation, audio or stability changes.
+An explicit `PREFIX` must already contain the matching QPC DLL or name a fresh folder.
 
 ## Steps
 

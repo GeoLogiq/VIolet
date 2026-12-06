@@ -38,6 +38,13 @@ find_proton() {
     done
     return 1
 }
+# An explicit PROTON wins. The experimental QPC copy is selected only on request.
+case "${PROTON_QPC:-0}" in 0|1) ;; *) fail "PROTON_QPC must be 0 or 1" ;; esac
+if [[ -z "${PROTON:-}" && "${PROTON_QPC:-0}" == 1 ]]; then
+    PROTON="$HERE/proton-patched-qpc"
+    [[ -f "$PROTON/valhalla-qpc" ]] ||
+        fail "the experimental QPC Proton is not built: run ./linux/setup-proton-qpc.sh"
+fi
 # (A patched copy beside these scripts first, whatever asks: Play and Prepare
 # must use the same Proton, as they share the folder it sets up. PATCHED=0: not.)
 if [[ -z "${PROTON:-}" && "${PATCHED:-1}" == 1 && -x "$HERE/proton-patched/files/bin/wine" && -x "$HERE/proton-patched/files/bin/wineserver" ]]; then
@@ -46,18 +53,43 @@ fi
 PROTON="${PROTON:-$(find_proton || true)}"
 [[ -n "$PROTON" ]] || fail "Proton Experimental was not found in Steam's libraries: install it in Steam (Library, Tools), or set PROTON to its folder"
 [[ -x "$PROTON/files/bin/wine" ]] || fail "no files/bin/wine in the Proton folder: $PROTON"
+if [[ "$PROTON" == "$HERE/proton-patched-qpc" && ! -f "$PROTON/valhalla-qpc" ]]; then
+    fail "the experimental QPC Proton is incomplete: run ./linux/setup-proton-qpc.sh again"
+fi
+qpc=0
+if [[ -f "$PROTON/valhalla-qpc" ]]; then
+    qpc=1
+    qpc_dll="$PROTON/files/lib/wine/x86_64-windows/ntdll.dll"
+    [[ -x "$PROTON/files/bin/wineserver" && -f "$qpc_dll" ]] ||
+        fail "the experimental QPC Proton is incomplete: run ./linux/setup-proton-qpc.sh again"
+    qpc_marker=()
+    mapfile -t qpc_marker < "$PROTON/valhalla-qpc"
+    [[ ${#qpc_marker[@]} == 4 && "${qpc_marker[3]}" =~ ^[0-9a-f]{64}$ &&
+       "${qpc_marker[3]}" == "$(sha256sum < "$qpc_dll" | cut -d' ' -f1)" ]] ||
+        fail "the experimental QPC ntdll.dll is damaged or changed: run ./linux/setup-proton-qpc.sh again"
+fi
 # A realtime limit of 0, inherited from what started this (programs built on
 # Electron, such as VS Code, leave it so): the kernel kills the game without a
 # word the first time one of its threads asks for a realtime turn.
 if [[ "${1:-}" == run && "$(sed -n 's/^Max realtime timeout *[^ ]* *\([^ ]*\).*/\1/p' /proc/self/limits 2>/dev/null)" == 0 ]]; then
     echo "VALHALLA: this was started with a realtime limit of 0 (from VS Code or another Electron program?): the kernel may end the game without a word. Start it from a terminal of its own or the desktop's menu." >&2
 fi
-PREFIX="${PREFIX:-$STORE/proton-prefix-exp}"
+if (( qpc )); then
+    qpc_id="$(sha256sum < "$PROTON/valhalla-qpc" | cut -c1-16)"
+    PREFIX="${PREFIX:-$STORE/proton-prefix-qpc-$qpc_id}"
+else
+    PREFIX="${PREFIX:-$STORE/proton-prefix-exp}"
+fi
 
 # First run, another Proton (or a new version of it), or links into one that
 # is gone: let Proton set the prefix up (installs vkd3d-proton / DXVK DLLs).
 stamp="$PROTON $(cat "$PROTON/version" 2>/dev/null || true)"
+(( qpc == 0 )) || stamp="$stamp qpc=$qpc_id"
 sys32="$PREFIX/pfx/drive_c/windows/system32"
+if (( qpc )) && [[ -f "$PREFIX/pfx/system.reg" ]] &&
+   ! cmp -s "$qpc_dll" "$sys32/ntdll.dll"; then
+    fail "the QPC Proton needs its own prefix with the matching ntdll.dll: unset PREFIX or choose a new folder (the existing prefix was not changed)"
+fi
 why=""
 if [[ ! -f "$PREFIX/pfx/system.reg" ]]; then
     why="first start: Proton makes its folder (a minute or so)"
@@ -78,6 +110,9 @@ fi
 # Without Proton's Direct3D 12 in it the program has nothing to draw with.
 [[ -f "$PREFIX/pfx/system.reg" && -f "$PREFIX/pfx/drive_c/windows/system32/d3d12core.dll" ]] ||
     fail "Proton's folder is not complete (no system.reg or d3d12core.dll in it): move it away and start again: $PREFIX (what Proton said: first-start.log in it)"
+if (( qpc )) && ! cmp -s "$qpc_dll" "$sys32/ntdll.dll"; then
+    fail "the QPC prefix did not receive the matching ntdll.dll: choose a new PREFIX (see first-start.log)"
+fi
 
 export WINEPREFIX="$PREFIX/pfx"
 export WINEDLLOVERRIDES="d3d12,d3d12core,dxgi,d3d11,d3d10core=n,b;${WINEDLLOVERRIDES:-}"

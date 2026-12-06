@@ -403,6 +403,24 @@ and settings, and no memory that reads as zeros (random crashes in 2 of 60 test 
 with). Steam's own Proton is not changed. About 4 GB of disk and 5 to 20 minutes. Details:
 [docs/proton-patches.md](docs/proton-patches.md).
 
+<details>
+<summary>Optional: experimental faster Wine timer</summary>
+
+After setting up the normal patched Proton, build a separate copy with Proton-GE's QPC timer patch:
+
+```bash
+./linux/setup-proton-qpc.sh
+PROTON_QPC=1 ./linux/valhalla.sh
+```
+
+This is experimental: its effect on the game's frame rate and timing has not been established. It uses
+its own Proton prefix and leaves the normal patched Proton untouched. To compare the same copy with the
+fast timer off, start it with `WINE_DISABLE_QPC_TSC=1 PROTON_QPC=1 ./linux/valhalla.sh`. An explicit
+`PROTON=` takes precedence over `PROTON_QPC=1`. After updating the normal patched Proton, run the QPC
+setup again. See [the patch notes](docs/proton-patches.md#optional-ge-qpc-timer) for the risks.
+
+</details>
+
 **4. Microsoft's shader compiler and AMD FSR**
 
 ```bash

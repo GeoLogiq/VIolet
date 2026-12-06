@@ -725,10 +725,13 @@ def last_fps_of(tail: str) -> str | None:
 
 
 def proton_dir() -> Path | None:
-    """The Proton the scripts run: our patched copy, PROTON, or Steam's Proton Experimental."""
+    """The Proton the scripts run, including the opt-in QPC copy."""
     if os.environ.get("PROTON"):
         own = Path(os.environ["PROTON"])
         return own if (own / "files" / "bin" / "wine").exists() else None
+    if os.environ.get("PROTON_QPC", "0") == "1":
+        qpc = BASE / "proton-patched-qpc"
+        return qpc if (qpc / "valhalla-qpc").is_file() and (qpc / "files" / "bin" / "wine").exists() else None
     if os.environ.get("PATCHED", "1") == "1" and (BASE / "proton-patched" / "files" / "bin" / "wineserver").exists():
         return BASE / "proton-patched"
     home = Path.home()
@@ -806,7 +809,10 @@ def system_info(game_dir: Path | None = None) -> list[tuple[str, str, bool]]:
                  + (" (8 GB is the least: the picture is black for the most part with less)" if 0 < memory < 7 else ""),
                  gpu != "?" and not 0 < memory < 7))
     proton = proton_dir()
-    rows.append(("Proton", str(proton) if proton else "missing (Proton Experimental from Steam, or PROTON=)", proton is not None))
+    missing_proton = ("experimental QPC copy missing: run ./linux/setup-proton-qpc.sh"
+                      if os.environ.get("PROTON_QPC") == "1" and not os.environ.get("PROTON")
+                      else "missing (Proton Experimental from Steam, or PROTON=)")
+    rows.append(("Proton", str(proton) if proton else missing_proton, proton is not None))
     if proton:
         note = proton_note(proton)
         rows.append(("Proton's version", note or "as tested", not note))
